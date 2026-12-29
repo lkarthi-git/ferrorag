@@ -26,7 +26,7 @@ async fn main() -> Result<(), ferro_rag::BoxError> {
 
     if args.is_empty() {
         eprintln!("Please provide a file");
-        eprintln!("Usage: cargo run -p evals --bin injest [--config <path>] \"<your file/directory path>\"");
+        eprintln!("Usage: cargo run -p evals --bin ingest [--config <path>] \"<your file/directory path>\"");
         std::process::exit(1);
     }
     let file_path: String = args[0].clone();

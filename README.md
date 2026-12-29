@@ -1,6 +1,56 @@
 # FerroRAG
 
+[![CI](https://github.com/lkarthi-git/ferrorag/actions/workflows/ci.yml/badge.svg)](https://github.com/lkarthi-git/ferrorag/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/ferro-rag.svg)](https://crates.io/crates/ferro-rag)
+[![docs.rs](https://docs.rs/ferro-rag/badge.svg)](https://docs.rs/ferro-rag)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A concurrent, observable Retrieval-Augmented Generation (RAG) framework in Rust built on Tokio `mpsc` pipelines.
+
+## Why FerroRAG?
+
+- **Bounded memory & real backpressure:** Built on bounded Tokio `mpsc` channels with explicit buffer sizes instead of unbounded in-memory queues or eager Python lists, so slow embedding/DB stages throttle upstream readers automatically.
+- **Production resilience out of the box:** Wrap any stage with `RetryNode`, `TimeoutNode`, `ConcurrencyLimitNode`, `CircuitBreakerNode`, or `RateLimitNode`—and every unhandled node error routes to a Dead Letter Queue (DLQ) with exact `ExecutionSummary` counts instead of crashing the batch or dropping data silently.
+- **Local-first, zero Python runtime:** Native Rust embeddings and cross-encoder reranking via **ONNX Runtime (`ort`)** or **Candle**, PDF/JSONL parsing, late chunking, GLiNER entity extraction, and embedded **LanceDB** hybrid (Vector + FTS + RRF) storage in a single binary.
+- **Built-in observability & evaluation:** First-class `tracing` spans, Prometheus metrics, and a BEIR evaluation harness with configurable `Hit@k`, `MRR`, and `NDCG@k` traits so retrieval changes are measured rather than guessed.
+
+## Quick Example
+
+```rust
+let source = FileSource::new("docs/").await?;
+let parser = DocumentParserNode::new()
+    .with_strategy("application/pdf", PdfInspectorStrategy::new());
+let chunker = ChunkerNode::new(
+    StructuralChunkerStrategy::new("jinaai/jina-embeddings-v2-base-en", 1000, 50),
+);
+let embedder = Arc::new(OrtEmbedder::jina_v2_base_en()?);
+let store = Arc::new(LanceDbStore::new("data/lancedb", embedder.vector_dimension() as i32).await?);
+
+let summary = Pipeline::from_source(source, NoOpDLQ, 16)
+    .pipe(DeduplicatorNode::new(store.clone(), "chunks", parser), 16)
+    .pipe(chunker, 16)
+    .pipe(ChunkNode::new(8), 16)
+    .pipe(RetryNode::new(ChunkEmbeddingNode::new(embedder), 3, |_: &BoxError| true), 16)
+    .pipe(ChunkNode::new(256), 16)
+    .pipe(VectorStorageNode::new(store, "chunks"), 16)
+    .execute()
+    .await;
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Source["Source<br/>(File / Memory)"] --> Parser["Parser<br/>(PDF / JSONL + Dedup)"]
+    Parser --> Chunker["Chunker<br/>(Structural / Greedy)"]
+    Chunker --> Embedder["Embedder<br/>(ORT / Candle / Late Chunk)"]
+    Embedder --> Store["LanceDB<br/>(Vector + FTS + RRF)"]
+
+    Parser -. error .-> DLQ["Dead Letter Queue (DLQ)"]
+    Chunker -. error .-> DLQ
+    Embedder -. error .-> DLQ
+    Store -. error .-> DLQ
+```
 
 ## Workspace Layout
 
@@ -8,7 +58,7 @@ A concurrent, observable Retrieval-Augmented Generation (RAG) framework in Rust 
 | --- | --- | --- |
 | `ferro-core` | `crates/core` | Concurrent DAG pipeline runtime, bounded backpressure, DLQ routing, graceful Ctrl+C shutdown, resilience middlewares (`RetryNode`, `TimeoutNode`, `ConcurrencyLimitNode`, `CircuitBreakerNode`, `RateLimitNode`, `IdempotencyNode`, `OrderingNode`, `ChunkNode`), and checkpointable `GraphEngine`. |
 | `ferro-rag` | `crates/rag-pipeline` | RAG ingestion & retrieval stages: `FileSource`, `MemorySource`, JSONL/PDF parsers, structural & token-greedy chunkers, batch & late-chunking embedders, Candle/ORT embedding & reranking backends, GLiNER entity extraction, LanceDB vector/FTS/hybrid store, SQL-escaped `MetadataFilter`, deduplication, and parent-context expansion. |
-| `evals` | `crates/examples/evals` | BEIR evaluation harness with composable `EvalMetric` traits (`HitAtK`, `Mrr`, `NdcgAtK`), unified `EvalConfig`, Prometheus telemetry bootstrap, and CLI binaries (`injest`, `injest_evals`, `evals`, `search`). |
+| `evals` | `crates/examples/evals` | BEIR evaluation harness with composable `EvalMetric` traits (`HitAtK`, `Mrr`, `NdcgAtK`), unified `EvalConfig`, Prometheus telemetry bootstrap, and CLI binaries (`ingest`, `ingest_evals`, `evals`, `search`). |
 
 ## Feature Flags (`ferro-rag`)
 
@@ -33,10 +83,10 @@ All `evals` binaries read [`EvalConfig`](crates/examples/evals/src/config.rs), s
 
 ```bash
 # Ingest local PDFs
-cargo run -p evals --bin injest -- path/to/docs
+cargo run -p evals --bin ingest -- path/to/docs
 
 # Ingest BEIR corpus for evaluation
-cargo run -p evals --bin injest_evals
+cargo run -p evals --bin ingest_evals
 
 # Run BEIR evaluation (configurable Hit@k / NDCG@k)
 cargo run -p evals --bin evals -- --k 10
