@@ -5,7 +5,7 @@ use crate::store::{SearchResult};
 use std::future::Future;
 
 /// Thread-safe boxed error type used by [`PrintResultsNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Utility sink [`Node`] that formats and prints each [`SearchResult`] to stdout
 /// and emits an empty `Vec<()>`.

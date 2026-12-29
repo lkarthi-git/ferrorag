@@ -29,7 +29,7 @@ impl VectorSearchNode {
 }
 
 /// Thread-safe boxed error type used by [`VectorSearchNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 
 impl Node for VectorSearchNode {

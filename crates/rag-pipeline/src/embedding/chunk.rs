@@ -11,7 +11,7 @@ use std::future::Future;
 use crate::embedding_backend::{AdvancedEmbeddingBackend};
 
 /// Thread-safe boxed error type used by [`ChunkEmbeddingNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Pipeline [`Node`] that embeds a batch of [`Chunk`]s using an
 /// [`AdvancedEmbeddingBackend`] and preserves original chunk metadata.

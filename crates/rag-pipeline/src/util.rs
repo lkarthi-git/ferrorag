@@ -4,7 +4,7 @@ use hf_hub::{HFClientSync, RepoTypeAny};
 use std::path::PathBuf;
 
 /// Thread-safe boxed error type returned by utility helpers.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Splits a Hugging Face repository identifier (`"owner/name"` or `"name"`)
 /// into its `(owner, name)` components.

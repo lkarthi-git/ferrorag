@@ -14,7 +14,7 @@ use async_trait::async_trait;
 
 
 /// Thread-safe boxed error type returned by [`OrtReranker`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 
 /// Cross-encoder reranker executed via ONNX Runtime.

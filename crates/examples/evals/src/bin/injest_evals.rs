@@ -2,41 +2,40 @@ use ferro_core::{dlq::NoOpDLQ, node::ChunkNode, pipeline::Pipeline};
 use ferro_rag::{
     chunk::{ChunkerNode, structural::StructuralChunkerStrategy},
     document::{DocumentParserNode, json::JsonlParserStrategy},
-    embedding::chunk::ChunkEmbeddingNode,
     embedding::late_chunk::LateChunkingNode,
     embedding_backend::{AdvancedEmbeddingBackend, ort::OrtEmbedder},
     extraction::GraphExtractionNode,
     source::FileSource,
     store::{self, VectorStore, dedup::DeduplicatorNode, vector_store_node::VectorStorageNode},
 };
-use evals::telemetry::init_telemetry;
+use evals::config::EvalConfig;
+use evals::telemetry::init_telemetry_with_port;
 use std::sync::Arc;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_telemetry();
+async fn main() -> Result<(), ferro_rag::BoxError> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = EvalConfig::load(EvalConfig::parse_cli_config_path(&args).as_deref())?;
+    init_telemetry_with_port(cfg.metrics_port);
 
-    // Hardcoded to the downloaded SciFact corpus
-    let file_path = "data/fiqa/corpus.jsonl".to_string();
-    let file = FileSource::new(file_path).await.unwrap();
+    let file = FileSource::new(&cfg.corpus_path).await?;
 
     // Parse JSON lines mapping "title" and "text" to your Document schema
     let parser =
         DocumentParserNode::new().with_strategy("application/x-ndjson", JsonlParserStrategy);
     let chunker = ChunkerNode::new(StructuralChunkerStrategy::new(
-        "jinaai/jina-embeddings-v2-base-en",
+        &cfg.embedder_model,
         8000,
         256,
     ));
-    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en().unwrap());
-    let db_path = "data/lancedb_eval";
+    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en()?);
     let store = Arc::new(
-        store::lancedb::LanceDbStore::new(db_path, local_embedder.vector_dimension() as i32)
+        store::lancedb::LanceDbStore::new(&cfg.eval_db_path, local_embedder.vector_dimension() as i32)
             .await?,
     );
 
     // Reset table for clean eval runs
-    let _ = store.drop_table("eval_chunks").await;
+    let _ = store.drop_table(&cfg.eval_table_name).await;
 
     let extraction_labels: Vec<&str> = vec![
         "company",
@@ -48,19 +47,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "currency", // (e.g., "USD", "EUR")
     ];
 
-    let entity_extractor = GraphExtractionNode::new(extraction_labels, Vec::new())
-        .map_err(|e| e as Box<dyn std::error::Error>)?;
-    let deduplicator_node = DeduplicatorNode::new(store.clone(), "eval_chunks", parser);
+    let _entity_extractor = GraphExtractionNode::new(extraction_labels, Vec::new())?;
+    let deduplicator_node = DeduplicatorNode::new(store.clone(), &cfg.eval_table_name, parser);
     let batch_node = ChunkNode::new(4);
     let embedder = LateChunkingNode::new(
         local_embedder.clone(),
-        "jinaai/jina-embeddings-v2-base-en",
+        &cfg.embedder_model,
         local_embedder.vector_dimension(),
         50,
     );
     // let batch_node_2 = ChunkNode::new(16);
     let batch_node_3 = ChunkNode::new(500);
-    let vector_storage = VectorStorageNode::new(store.clone(), "eval_chunks");
+    let vector_storage = VectorStorageNode::new(store.clone(), &cfg.eval_table_name);
 
     let pipeline = Pipeline::from_source(file, NoOpDLQ, 16)
         .pipe(deduplicator_node, 16)
@@ -80,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     tracing::info!("Building LanceDB Indexes...");
-    if let Err(e) = store.ensure_indexes("eval_chunks").await {
+    if let Err(e) = store.ensure_indexes(&cfg.eval_table_name).await {
         tracing::error!("Failed to create IVF-PQ index: {}", e);
     }
     tracing::info!("Ready for evaluation.");

@@ -15,7 +15,7 @@ use ferro_rag::search::{Query, QueryMetadata};
 use ferro_rag::store::SearchResult;
 
 /// Thread-safe boxed error type used across evaluation utilities.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use ferro_rag::BoxError;
 
 // ==========================================
 // 1. DATASET LOADER

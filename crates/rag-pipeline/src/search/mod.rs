@@ -21,6 +21,7 @@ pub enum BaseSearchNode {
     /// Pure vector, full-text, or hybrid retrieval stage.
     Vector(vector::VectorSearchNode),
     /// Two-stage retrieval followed by cross-encoder reranking.
+    #[cfg(any(feature = "candle", feature = "ort"))]
     SearchAndRerank(rerank::SearchAndRerankNode),
 }
 

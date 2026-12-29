@@ -4,7 +4,7 @@
 //! chunking (pooling sub-chunk token spans after a single long-context forward pass).
 
 /// Thread-safe boxed error type returned by pooling operations.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Row-major flattened matrix of token hidden states with shape `[seq_len, hidden_dim]`.
 #[derive(Clone)]

@@ -20,7 +20,7 @@ pub struct DeduplicatorNode<N>{
 }
 
 /// Thread-safe boxed error type alias.
-pub type GenericError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError as GenericError;
 
 
 impl<N> DeduplicatorNode<N> {

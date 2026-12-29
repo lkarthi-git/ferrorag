@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::future::Future;
 
 /// Thread-safe boxed error type used by [`QueryEmbeddingNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Pipeline [`Node`] that embeds a single [`Query`] into `Vec<EmbeddedQuery>`.
 ///

@@ -27,3 +27,5 @@ target
 *.fastembed_cache
 /data
 evaluation_results*
+.DS_Store
+errors.log

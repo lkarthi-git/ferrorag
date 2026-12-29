@@ -10,20 +10,22 @@ use ferro_rag::search::vector::VectorSearchNode;
 use ferro_rag::search::print::PrintResultsNode;
 use std::time::Duration;
 
-use evals::telemetry::init_telemetry;
+use evals::config::EvalConfig;
+use evals::telemetry::init_telemetry_with_port;
 use std::sync::Arc;
 
 // ========================================================================
 // 3. Main Execution
 // ========================================================================
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_telemetry();
-
+async fn main() -> Result<(), ferro_rag::BoxError> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = EvalConfig::load(EvalConfig::parse_cli_config_path(&args).as_deref())?;
+    EvalConfig::strip_cli_config_flag(&mut args);
+    init_telemetry_with_port(cfg.metrics_port);
     
     if args.is_empty() {
-        eprintln!("Usage: cargo run -p evals --bin search [--mode vector|fulltext|hybrid] \"<your search query>\"");
+        eprintln!("Usage: cargo run -p evals --bin search [--config <path>] [--mode vector|fulltext|hybrid] \"<your search query>\"");
         std::process::exit(1);
     }
 
@@ -57,18 +59,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Searching for: '{}' using mode: {:?}", query_text, mode);
 
     // 1. Initialize Backend & Extract Dimension
-    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en().unwrap());
+    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en()?);
     let dimension = local_embedder.vector_dimension();
 
     // 2. Initialize Store using dynamic dimension
-    let db_path = "/Users/sensehawk/Documents/ferrogent/ferrogent/data/lancedb";
     let store: Arc<dyn VectorStore> = Arc::new(
-        store::lancedb::LanceDbStore::new(db_path, dimension as i32).await?
+        store::lancedb::LanceDbStore::new(&cfg.db_path, dimension as i32).await?
     );
 
     // 3. Initialize Nodes
     let query_node = QueryEmbeddingNode::new(local_embedder.clone());
-    let search_node = VectorSearchNode::new(store, "chunks", mode);
+    let search_node = VectorSearchNode::new(store, &cfg.table_name, mode);
     let print_node = PrintResultsNode;
     let metadata: QueryMetadata = QueryMetadata::default();
     // 4. Memory Source

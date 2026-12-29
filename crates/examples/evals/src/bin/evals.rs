@@ -6,46 +6,46 @@ use ferro_rag::embedding_backend::AdvancedEmbeddingBackend;
 use ferro_rag::embedding_backend::ort::OrtEmbedder;
 use ferro_rag::{
     embedding::query::QueryEmbeddingNode,
-    search::BaseSearchNode,
-    search::parent::VectorAndParentSearchNode,
-    search::rerank::{SearchAndRerankNode},
+    search::rerank::SearchAndRerankNode,
     search::{SearchMode, vector::VectorSearchNode},
-    reranker_backend::{RerankerBackend, ort::OrtReranker},
+    reranker_backend::ort::OrtReranker,
     source::memory_source::MemorySource,
     store::{self, SearchResult},
 };
 
 use ferro_core::{dlq::NoOpDLQ, pipeline::Pipeline};
-use evals::telemetry::init_telemetry;
+use evals::config::EvalConfig;
+use evals::telemetry::init_telemetry_with_port;
 
 use evals::rag_evals::{
     BeirDatasetLoader, CsvReporter, DatasetLoader, Evaluator, ResultReporter,
     StandardDocumentEvaluator,
 };
 
-fn parse_eval_k() -> usize {
-    let args: Vec<String> = std::env::args().collect();
+fn parse_eval_k(args: &[String], default_k: usize) -> usize {
     if let Some(pos) = args.iter().position(|a| a == "--k") {
         if let Some(val) = args.get(pos + 1) {
             match val.parse::<usize>() {
                 Ok(k) if k > 0 => return k,
                 _ => {
-                    tracing::warn!("Invalid --k value '{}', defaulting to 10", val);
+                    tracing::warn!("Invalid --k value '{}', defaulting to {}", val, default_k);
                 }
             }
         }
     }
-    10
+    default_k
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    init_telemetry();
-    let eval_k = parse_eval_k();
+async fn main() -> Result<(), ferro_rag::BoxError> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = EvalConfig::load(EvalConfig::parse_cli_config_path(&args).as_deref())?;
+    init_telemetry_with_port(cfg.metrics_port);
+    let eval_k = parse_eval_k(&args, cfg.eval_k);
 
     // 1. Load Data via Trait
     tracing::info!("Loading BEIR dataset...");
-    let dataset = BeirDatasetLoader::new("data/fiqa/qrels/test.tsv", "data/fiqa/queries.jsonl");
+    let dataset = BeirDatasetLoader::new(&cfg.qrels_path, &cfg.queries_path);
     let (queries, ground_truth, arc_query_text_map) = dataset.load()?;
     tracing::info!(
         "Loaded {} ground truth targets and filtered test queries.",
@@ -53,24 +53,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // 2. Initialize Pipeline Architecture
-    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en().unwrap());
-    let db_path = "data/lancedb_eval";
+    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en()?);
     let store = Arc::new(
-        store::lancedb::LanceDbStore::new(db_path, local_embedder.vector_dimension() as i32)
+        store::lancedb::LanceDbStore::new(&cfg.eval_db_path, local_embedder.vector_dimension() as i32)
             .await?,
     );
 
     // 3. Initialize Evaluator Components
     let evaluator = StandardDocumentEvaluator::new(eval_k);
-    let bge_reranker_model = Arc::new(OrtReranker::bge_reranker_v2_m3().unwrap());
+    let bge_reranker_model = Arc::new(OrtReranker::bge_reranker_v2_m3()?);
 
-    let k_values = [10.0, 30.0, 60.0, 100.0, 150.0];
-    for rrf_k in k_values {
+    for rrf_k in &cfg.rrf_k_values {
+        let rrf_k = *rrf_k;
         let eval_source = MemorySource::new(queries.clone(), Duration::ZERO);
         let query_node = QueryEmbeddingNode::new(local_embedder.clone());
 
         let search_node =
-            VectorSearchNode::new(store.clone(), "eval_chunks", SearchMode::Hybrid { rrf_k });
+            VectorSearchNode::new(store.clone(), &cfg.eval_table_name, SearchMode::Hybrid { rrf_k });
 
         let search_and_rerank_node = SearchAndRerankNode::new(
             search_node,

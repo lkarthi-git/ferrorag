@@ -5,7 +5,7 @@
 //! hidden states required by late chunking.
 
 /// Thread-safe boxed error type returned by embedding backends.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 
 #[cfg(feature = "candle")]

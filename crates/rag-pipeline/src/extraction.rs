@@ -13,7 +13,7 @@ use crate::chunk::{Chunk, ExtractedEntity};
 use gliner25_rs::{BoundaryConfig, BoundaryEngine, SchemaTask, Spanned, hub};
 
 /// Thread-safe boxed error type returned by [`GraphExtractionNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Internal message carrying a batch of chunks and the responder channel.
 struct ExtractionTask {

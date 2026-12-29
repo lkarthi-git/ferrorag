@@ -16,7 +16,7 @@ use ferro_core::node::Node;
 use crate::reranker_backend::RerankerBackend;
 
 /// Thread-safe boxed error type used by [`SearchAndRerankNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 
 /// Pipeline [`Node`] that composes a [`VectorSearchNode`] with a cross-encoder

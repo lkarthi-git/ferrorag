@@ -91,7 +91,7 @@ impl VectorAndParentSearchNode {
 }
 
 /// Thread-safe boxed error type used by [`VectorAndParentSearchNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 impl Node for VectorAndParentSearchNode {
     type Input = EmbeddedQuery;
@@ -105,6 +105,7 @@ impl Node for VectorAndParentSearchNode {
         async move {
             // 1. Initial Vector Search 
             let candidates = match &self.search_node {
+                #[cfg(any(feature = "candle", feature = "ort"))]
                 super::BaseSearchNode::SearchAndRerank(node) =>{
                     node.execute(input).await?
                 },

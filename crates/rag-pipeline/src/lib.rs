@@ -25,6 +25,7 @@
 //! - `ort` — Enables ONNX Runtime embedding and reranking backends.
 //! - `cuda` / `metal` — Enables GPU execution providers for `candle` and `ort`.
 
+pub mod error;
 pub mod source;
 pub mod document;
 pub mod chunk;
@@ -33,5 +34,9 @@ pub mod search;
 pub mod reranker_backend;
 pub mod embedding_backend;
 pub mod embedding;
+#[cfg(any(feature = "candle", feature = "ort"))]
 pub mod extraction;
+#[cfg(any(feature = "candle", feature = "ort"))]
 pub mod util;
+
+pub use error::{BoxError, RagError};

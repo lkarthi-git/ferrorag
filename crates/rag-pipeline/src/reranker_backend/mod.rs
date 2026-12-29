@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 
 /// Thread-safe boxed error type returned by reranker backends.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 
 #[cfg(feature = "candle")]

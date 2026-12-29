@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 
 /// Thread-safe boxed error type returned by [`OrtEmbedder`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Embedding model executed via ONNX Runtime.
 #[derive(Clone)]

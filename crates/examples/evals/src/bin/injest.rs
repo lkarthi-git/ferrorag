@@ -10,31 +10,41 @@ use ferro_rag::embedding_backend::AdvancedEmbeddingBackend;
 use ferro_rag::chunk::structural::StructuralChunkerStrategy;
 use ferro_core::pipeline::Pipeline;
 use ferro_core::node::ChunkNode;
-use evals::telemetry::init_telemetry;
+use evals::config::EvalConfig;
+use evals::telemetry::init_telemetry_with_port;
 use ferro_rag::store::dedup::DeduplicatorNode;
 use std::sync::{Arc};
 
 
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_telemetry();
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.len() < 2 {
+async fn main() -> Result<(), ferro_rag::BoxError> {
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let cfg = EvalConfig::load(EvalConfig::parse_cli_config_path(&args).as_deref())?;
+    EvalConfig::strip_cli_config_flag(&mut args);
+    init_telemetry_with_port(cfg.metrics_port);
+
+    if args.is_empty() {
         eprintln!("Please provide a file");
-        eprintln!("Usage: cargo run -p evals --bin injest \"<your file/directory path>\"");
+        eprintln!("Usage: cargo run -p evals --bin injest [--config <path>] \"<your file/directory path>\"");
         std::process::exit(1);
     }
-    let file_path: String = args[1].clone();
-    let file = FileSource::new(file_path).await.unwrap();
+    let file_path: String = args[0].clone();
+    let file = FileSource::new(file_path).await?;
     let parser = DocumentParserNode::new().with_strategy("application/pdf", PdfInspectorStrategy::new());
-    let chunker = ChunkerNode::new(StructuralChunkerStrategy::new("jinaai/jina-embeddings-v2-base-en", 1000,50));
+    let chunker = ChunkerNode::new(StructuralChunkerStrategy::new(
+        &cfg.embedder_model,
+        cfg.chunk_max_tokens,
+        cfg.chunk_overlap_tokens,
+    ));
     let chunk_node: ChunkNode<ferro_rag::chunk::Chunk> = ChunkNode::new(2);
-    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en().unwrap());
+    let local_embedder = Arc::new(OrtEmbedder::jina_v2_base_en()?);
     let embedder = ChunkEmbeddingNode::new(local_embedder.clone());
-    let store = Arc::new(store::lancedb::LanceDbStore::new("/Users/sensehawk/Documents/ferrogent/ferrogent/data/lancedb", local_embedder.vector_dimension() as i32).await?);
-    let deduplicator_node = DeduplicatorNode::new(store.clone(), "chunks",parser);
-    let vector_storage = store::vector_store_node::VectorStorageNode::new(store.clone(), "chunks");
+    let store = Arc::new(
+        store::lancedb::LanceDbStore::new(&cfg.db_path, local_embedder.vector_dimension() as i32).await?,
+    );
+    let deduplicator_node = DeduplicatorNode::new(store.clone(), &cfg.table_name, parser);
+    let vector_storage = store::vector_store_node::VectorStorageNode::new(store.clone(), &cfg.table_name);
     let batch_node = ChunkNode::new(500);
 
     let pipeline: Pipeline<ferro_rag::chunk::EmbeddedChunk> = Pipeline::from_source(file, ferro_core::dlq::NoOpDLQ, 16)
@@ -47,14 +57,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     pipeline.execute().await;
     tracing::info!("Evaluating vector index threshold...");
-    if let Err(e) = store.ensure_indexes("chunks").await {
+    if let Err(e) = store.ensure_indexes(&cfg.table_name).await {
         tracing::error!("Failed to create/update IVF-PQ index: {}", e);
     }
     tracing::info!("Optimizing table...");
-    if let Err(e) = store.optimize("chunks").await {
+    if let Err(e) = store.optimize(&cfg.table_name).await {
         tracing::error!("Failed to optimize table: {}", e);
     }
-    tracing::info!("Pipeline finished. Metrics server remains open on port 9000.");
+    tracing::info!("Pipeline finished. Metrics server remains open on port {}.", cfg.metrics_port);
     tracing::info!("Press Ctrl+C to exit...");
     tokio::signal::ctrl_c().await?;
     tracing::info!("Shutting down.");

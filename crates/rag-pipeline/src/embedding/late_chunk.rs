@@ -14,7 +14,7 @@ use crate::chunk::{Chunk, EmbeddedChunk};
 use crate::embedding_backend::AdvancedEmbeddingBackend;
 
 /// Thread-safe boxed error type used by [`LateChunkingNode`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Pipeline [`Node`] that implements late chunking over a batch of parent [`Chunk`]s.
 ///

@@ -37,7 +37,7 @@ impl Node for VectorStorageNode {
     type Output = Vec<EmbeddedChunk>; 
     
     // Ensure our error type is thread-safe
-    type Error = Box<dyn std::error::Error + Send + Sync>;
+    type Error = crate::error::BoxError;
 
     fn execute(&self, input: &Self::Input) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send {
         // Because of the `+ Send` constraint on the trait, an async block natively captures 

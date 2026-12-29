@@ -12,7 +12,7 @@ use tokenizers::Tokenizer;
 use crate::util::hf_download;
 
 /// Thread-safe boxed error type returned by [`CandleReranker`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Cross-encoder reranker executed via Candle.
 #[derive(Clone)]

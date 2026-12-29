@@ -4,7 +4,6 @@
 //! [`FileStatus`], and the [`reciprocal_rank_fusion`] helper used by default
 //! hybrid search implementations.
 
-use std::error::Error;
 use crate::chunk::{EmbeddedChunk,ExtractedEntity,Triplet};
 use std::collections::HashMap;
 use crate::search::QueryMetadata;
@@ -18,7 +17,7 @@ pub mod dedup;
 pub mod vector_store_node;
 
 /// Standard thread-safe boxed error for async vector store operations.
-pub type BoxError = Box<dyn Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Deduplication status returned when comparing an incoming file hash against the store.
 #[derive(Debug, Clone, PartialEq, Eq)]

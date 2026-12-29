@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 
 /// Thread-safe boxed error type returned by [`CandleEmbedder`].
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use crate::error::BoxError;
 
 /// Embedding model executed via the Candle tensor framework.
 #[derive(Clone)]
@@ -228,8 +228,6 @@ impl AdvancedEmbeddingBackend for CandleEmbedder {
                     let hidden_states = hidden_states
                         .contiguous()?
                         .to_dtype(candle_core::DType::F32)?;
-
-                    let cpu_hidden = hidden_states.to_device(&Device::Cpu)?;
 
                     all_results.push(tensor_to_token_embeddings(hidden_states)?);
                 }
