@@ -1,3 +1,10 @@
+//! JSON Lines (JSONL / NDJSON) parser strategy.
+//!
+//! Reads a JSONL file line-by-line and maps BEIR-style objects (`_id`, `title`,
+//! `text`) into structured [`Document`] instances. Blank lines are skipped and
+//! unrecognized JSON shapes or malformed lines fall back to storing the raw line
+//! as a [`ElementType::Paragraph`].
+
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::fs::File;
@@ -8,6 +15,9 @@ use super::{
 };
 use serde_json::Value;
 
+/// [`ParserStrategy`] for `application/x-ndjson` / JSONL files.
+///
+/// Expects [`Payload::Pointer`] pointing to a readable UTF-8 file.
 pub struct JsonlParserStrategy;
 
 #[async_trait]
@@ -88,5 +98,87 @@ impl ParserStrategy for JsonlParserStrategy {
         }
 
         Ok(documents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn write_temp_jsonl(content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ferro_jsonl_{}.jsonl", Uuid::new_v4()));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn pointer_record(path: PathBuf) -> Record {
+        Record {
+            uri: Arc::from("file:///corpus.jsonl"),
+            mime_type: Arc::from("application/x-ndjson"),
+            payload: Payload::Pointer(path),
+            hash: Arc::from("sha256-test"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rejects_inline_payload() {
+        let record = Record {
+            uri: Arc::from("mem://inline.jsonl"),
+            mime_type: Arc::from("application/x-ndjson"),
+            payload: Payload::Inline(Bytes::from_static(b"{\"text\":\"hi\"}")),
+            hash: Arc::from("h"),
+        };
+
+        let err = JsonlParserStrategy.parse(&record).await.unwrap_err();
+        assert!(matches!(err, DocumentError::ParseFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn test_missing_file_returns_io_error() {
+        let missing = std::env::temp_dir().join(format!("missing_{}.jsonl", Uuid::new_v4()));
+        let err = JsonlParserStrategy.parse(&pointer_record(missing)).await.unwrap_err();
+        assert!(matches!(err, DocumentError::Io(_)));
+    }
+
+    #[tokio::test]
+    async fn test_parses_beir_and_fallback_lines() {
+        let content = concat!(
+            "{\"_id\":\"d1\",\"title\":\"Intro\",\"text\":\"Hello world\"}\n",
+            "   \n",
+            "{\"title\":\"\",\"text\":\"No id or title\"}\n",
+            "{\"other\":123}\n",
+            "not valid json\n"
+        );
+        let path = write_temp_jsonl(content);
+        let docs = JsonlParserStrategy.parse(&pointer_record(path.clone())).await.unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(docs.len(), 4);
+
+        // Line 1: _id + non-empty title + text
+        assert_eq!(&*docs[0].uri, "file:///corpus.jsonl#id=d1");
+        assert_eq!(&*docs[0].hash, "sha256-test");
+        assert_eq!(docs[0].elements.len(), 2);
+        assert_eq!(docs[0].elements[0].element_type, ElementType::Title);
+        assert_eq!(docs[0].elements[0].text, "Intro");
+        assert_eq!(docs[0].elements[1].element_type, ElementType::Paragraph);
+        assert_eq!(docs[0].elements[1].text, "Hello world");
+
+        // Line 3 (after blank line 2): empty title omitted, #line=3 URI
+        assert_eq!(&*docs[1].uri, "file:///corpus.jsonl#line=3");
+        assert_eq!(docs[1].elements.len(), 1);
+        assert_eq!(docs[1].elements[0].text, "No id or title");
+
+        // Line 4: object without "text" falls back to raw JSON line
+        assert_eq!(&*docs[2].uri, "file:///corpus.jsonl#line=4");
+        assert_eq!(docs[2].elements[0].text, "{\"other\":123}");
+
+        // Line 5: malformed JSON falls back to raw string
+        assert_eq!(&*docs[3].uri, "file:///corpus.jsonl#line=5");
+        assert_eq!(docs[3].elements[0].element_type, ElementType::Paragraph);
+        assert_eq!(docs[3].elements[0].text, "not valid json");
     }
 }

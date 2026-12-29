@@ -1,3 +1,10 @@
+//! PDF parsing strategy backed by the `pdf-inspector` crate.
+//!
+//! Extracts positioned text items on a blocking Tokio thread, infers element
+//! types (headers, captions, list items, paragraphs) from font size, boldness,
+//! and prefix heuristics, merges adjacent lines into coherent paragraphs, and
+//! partitions very large PDFs into bounded [`Document`] batches.
+
 use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::task;
@@ -10,15 +17,20 @@ use super::{
     ProvenanceData, BoundingBox, ParserStrategy
 };
 
+/// [`ParserStrategy`] for `application/pdf` files using `pdf-inspector`.
 pub struct PdfInspectorStrategy{
     max_elements_per_document: usize,
 }
 
 impl PdfInspectorStrategy {
+    /// Creates a new `PdfInspectorStrategy` with a default cap of 100 elements
+    /// per emitted [`Document`].
     pub fn new() -> Self {
         Self { max_elements_per_document: 100 }
     }
 
+    /// Configures the maximum number of merged [`Element`]s packed into each
+    /// output [`Document`] before flushing a new partition.
     pub fn with_max_elements_per_document(mut self, max_elements: usize) -> Self {
         self.max_elements_per_document = max_elements;
         self
@@ -169,5 +181,50 @@ impl ParserStrategy for PdfInspectorStrategy {
         }).await.map_err(|e| DocumentError::ParseFailed(format!("Task panicked: {}", e)))??;
 
         Ok(parsed_document)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    #[test]
+    fn test_builder_sets_max_elements_per_document() {
+        let default_strategy = PdfInspectorStrategy::new();
+        assert_eq!(default_strategy.max_elements_per_document, 100);
+
+        let custom = PdfInspectorStrategy::new().with_max_elements_per_document(25);
+        assert_eq!(custom.max_elements_per_document, 25);
+    }
+
+    #[tokio::test]
+    async fn test_rejects_inline_payload() {
+        let record = Record {
+            uri: Arc::from("mem://inline.pdf"),
+            mime_type: Arc::from("application/pdf"),
+            payload: Payload::Inline(Bytes::from_static(b"%PDF-1.4")),
+            hash: Arc::from("h"),
+        };
+
+        let err = PdfInspectorStrategy::new().parse(&record).await.unwrap_err();
+        assert!(matches!(err, DocumentError::ParseFailed(msg) if msg.contains("Payload::Pointer")));
+    }
+
+    #[tokio::test]
+    async fn test_missing_pdf_returns_parse_failed() {
+        let missing = PathBuf::from(std::env::temp_dir())
+            .join(format!("nonexistent_{}.pdf", Uuid::new_v4()));
+        let record = Record {
+            uri: Arc::from("file:///missing.pdf"),
+            mime_type: Arc::from("application/pdf"),
+            payload: Payload::Pointer(missing),
+            hash: Arc::from("h"),
+        };
+
+        let err = PdfInspectorStrategy::new().parse(&record).await.unwrap_err();
+        assert!(matches!(err, DocumentError::ParseFailed(_)));
     }
 }

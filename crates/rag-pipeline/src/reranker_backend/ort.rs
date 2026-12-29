@@ -1,3 +1,8 @@
+//! ONNX Runtime (ORT) cross-encoder reranker backend.
+//!
+//! Downloads an ONNX sequence-classification model and tokenizer from Hugging Face,
+//! configures optional CUDA or CoreML execution providers, and scores
+//! `(query, document)` pairs in mini-batches.
 
 use std::sync::{Arc, Mutex};
 use ort::session::builder::GraphOptimizationLevel;
@@ -8,9 +13,11 @@ use crate::reranker_backend::RerankerBackend;
 use async_trait::async_trait;
 
 
+/// Thread-safe boxed error type returned by [`OrtReranker`].
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 
+/// Cross-encoder reranker executed via ONNX Runtime.
 #[derive(Clone)]
 pub struct OrtReranker {
     session: Arc<Mutex<ort::session::Session>>,
@@ -21,6 +28,10 @@ pub struct OrtReranker {
 
 
 impl OrtReranker {
+    /// Loads an ONNX reranker model and `tokenizer.json` from Hugging Face.
+    ///
+    /// `revision` defaults to `"main"`, and `batch_size` defaults to 32 (CUDA),
+    /// 16 (Metal), or 8 (CPU).
     pub fn new(
         repo_id: &str,
         revision: Option<&str>,
@@ -80,6 +91,7 @@ impl OrtReranker {
         })
     }
 
+    /// Convenience constructor for `onnx-community/bge-reranker-v2-m3-ONNX` (FP16).
     pub fn bge_reranker_v2_m3() -> Result<Self, BoxError> {
         Self::new(
             "onnx-community/bge-reranker-v2-m3-ONNX",
@@ -163,5 +175,24 @@ impl RerankerBackend for OrtReranker {
             Ok(all_scores)
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ort_reranker_trait_bounds() {
+        fn assert_send_sync<T: Send + Sync + Clone + RerankerBackend>() {}
+        assert_send_sync::<OrtReranker>();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access or pre-cached Hugging Face ONNX reranker weights"]
+    async fn test_ort_reranker_smoke() {
+        let reranker = OrtReranker::bge_reranker_v2_m3().expect("failed to load reranker");
+        let empty = reranker.predict_scores("query", vec![]).await.unwrap();
+        assert!(empty.is_empty());
     }
 }

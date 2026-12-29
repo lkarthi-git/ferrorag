@@ -9,7 +9,7 @@ use ferro_rag::{
     source::FileSource,
     store::{self, VectorStore, dedup::DeduplicatorNode, vector_store_node::VectorStorageNode},
 };
-use local::telemetry::init_telemetry;
+use evals::telemetry::init_telemetry;
 use std::sync::Arc;
 
 #[tokio::main]

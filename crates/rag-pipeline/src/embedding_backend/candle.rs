@@ -1,3 +1,9 @@
+//! Candle-based Jina BERT embedding backend.
+//!
+//! Automatically selects CUDA, Metal, or CPU execution and supports both
+//! batched document embedding (bounded by `max_batch_size` and `max_batch_tokens`)
+//! and single-document long-context token embedding for late chunking.
+
 use crate::embedding::token::TokenEmbeddings;
 use crate::embedding_backend::AdvancedEmbeddingBackend;
 use async_trait::async_trait;
@@ -10,8 +16,10 @@ use candle_transformers::models::jina_bert::{BertModel as JinaModel, Config as J
 use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 
+/// Thread-safe boxed error type returned by [`CandleEmbedder`].
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Embedding model executed via the Candle tensor framework.
 #[derive(Clone)]
 pub struct CandleEmbedder {
     model: Arc<JinaModel>,
@@ -25,6 +33,8 @@ pub struct CandleEmbedder {
 }
 
 
+/// Converts a 2D `[seq_len, hidden_dim]` or 3D `[1, seq_len, hidden_dim]`
+/// Candle tensor into a contiguous CPU [`TokenEmbeddings`] buffer.
 fn tensor_to_token_embeddings(tensor: Tensor) -> Result<TokenEmbeddings, BoxError> {
     // Handle both [1, seq_len, hidden_dim] and [seq_len, hidden_dim]
     let tensor_2d = match tensor.rank() {
@@ -94,6 +104,8 @@ fn forward_batch(
 }
 
 impl CandleEmbedder {
+    /// Loads model config, safetensors weights, and tokenizer from Hugging Face
+    /// and selects CUDA → Metal → CPU automatically.
     pub fn new(
         repo_id: &str,
         revision: &str,
@@ -138,6 +150,7 @@ impl CandleEmbedder {
         })
     }
 
+    /// Convenience constructor for `jinaai/jina-embeddings-v2-base-en` (768-dim).
     pub fn jina_v2_base_en() -> Result<Self, BoxError> {
         Self::new(
             "jinaai/jina-embeddings-v2-base-en",
@@ -362,5 +375,33 @@ impl AdvancedEmbeddingBackend for CandleEmbedder {
     }
     fn max_batch_size(&self) -> usize {
         self.max_batch_size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tensor_to_token_embeddings_2d_and_3d() {
+        let t2 = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], (2, 3), &Device::Cpu)
+            .unwrap();
+        let emb2 = tensor_to_token_embeddings(t2).unwrap();
+        assert_eq!(emb2.seq_len, 2);
+        assert_eq!(emb2.hidden_dim, 3);
+        assert_eq!(emb2.data, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+
+        let t3 = Tensor::from_vec(vec![7.0f32, 8.0, 9.0, 10.0], (1, 2, 2), &Device::Cpu).unwrap();
+        let emb3 = tensor_to_token_embeddings(t3).unwrap();
+        assert_eq!(emb3.seq_len, 2);
+        assert_eq!(emb3.hidden_dim, 2);
+        assert_eq!(emb3.data, vec![7.0, 8.0, 9.0, 10.0]);
+    }
+
+    #[test]
+    fn test_tensor_to_token_embeddings_rejects_invalid_rank() {
+        let t1 = Tensor::from_vec(vec![1.0f32, 2.0], (2,), &Device::Cpu).unwrap();
+        let err = tensor_to_token_embeddings(t1).unwrap_err();
+        assert!(err.to_string().contains("Expected 2D or 3D tensor"));
     }
 }

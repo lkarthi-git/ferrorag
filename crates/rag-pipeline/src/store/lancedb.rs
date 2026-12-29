@@ -1,3 +1,10 @@
+//! LanceDB-backed [`VectorStore`] implementation.
+//!
+//! Stores chunk embeddings alongside JSON-serialized graph annotations and
+//! metadata in an Arrow table, supporting dense vector search, full-text search
+//! (FTS), hybrid RRF search, sliding-window context expansion, content-hash
+//! deduplication, compaction, and index creation.
+
 use std::sync::Arc;
 use futures::StreamExt;
 use super::{BoxError, FileStatus, SearchResult, VectorStore};
@@ -17,17 +24,21 @@ use lancedb::arrow::arrow_array::Array;
 use lancedb::table::OptimizeAction;
 use uuid::Uuid;
 
+/// Embedded or remote LanceDB implementation of [`VectorStore`].
 pub struct LanceDbStore {
     db: Connection,
     vector_dimension: i32,
 }
 
 impl LanceDbStore {
+    /// Connects to a LanceDB instance at `db_uri` configured for `vector_dimension`-sized
+    /// float32 embeddings.
     pub async fn new(db_uri: &str, vector_dimension: i32) -> Result<Self, lancedb::Error> {
         let db = connect(db_uri).execute().await?;
         Ok(Self { db, vector_dimension })
     }
 
+    /// Returns the Arrow schema used when creating new chunk tables.
     fn get_schema(&self) -> Arc<ArrowSchema> {
         Arc::new(ArrowSchema::new(vec![
             Field::new("id", DataType::Utf8, false),
@@ -419,5 +430,139 @@ impl VectorStore for LanceDbStore {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::Chunk;
+    use crate::document::DocumentMetadata;
+    use crate::search::MetadataFilter;
+    use std::path::PathBuf;
+
+    fn temp_db_path() -> PathBuf {
+        std::env::temp_dir().join(format!("ferro_lancedb_test_{}", Uuid::new_v4()))
+    }
+
+    fn make_chunk(uri: &str, hash: &str, idx: u32, text: &str, pages: Vec<u32>, vec: Vec<f32>) -> EmbeddedChunk {
+        EmbeddedChunk {
+            chunk: Chunk {
+                document_uri: Arc::from(uri),
+                document_hash: Arc::from(hash),
+                metadata: Arc::new(DocumentMetadata {
+                    author: Some("alice".into()),
+                    ..Default::default()
+                }),
+                chunk_index: idx,
+                text: Arc::from(text),
+                token_count: text.split_whitespace().count(),
+                pages,
+                ..Default::default()
+            },
+            vector: vec,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_schema_fields_and_dimension() {
+        let path = temp_db_path();
+        let store = LanceDbStore::new(path.to_str().unwrap(), 4).await.unwrap();
+        let schema = store.get_schema();
+
+        assert_eq!(schema.fields().len(), 12);
+        let vec_field = schema.field_with_name("vector").unwrap();
+        assert_eq!(
+            vec_field.data_type(),
+            &DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), 4)
+        );
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[tokio::test]
+    async fn test_store_dedup_search_expand_delete_and_drop() {
+        let path = temp_db_path();
+        let store = LanceDbStore::new(path.to_str().unwrap(), 2).await.unwrap();
+        let table = "chunks";
+
+        // Missing table checks
+        assert_eq!(store.check_file_status(table, "doc://a", "h1").await.unwrap(), FileStatus::New);
+        store.delete_by_uri(table, "doc://a").await.unwrap();
+        store.ensure_indexes(table).await.unwrap();
+        store.store_chunks(table, &[]).await.unwrap();
+
+        // Store two docs including a URI containing a single quote
+        let batch = vec![
+            make_chunk("doc://o'brien", "h1", 0, "intro alpha", vec![1], vec![1.0, 0.0]),
+            make_chunk("doc://o'brien", "h1", 1, "rust vector pipeline", vec![2], vec![0.9, 0.1]),
+            make_chunk("doc://o'brien", "h1", 2, "outro gamma", vec![3], vec![0.0, 1.0]),
+            make_chunk("doc://other", "h2", 0, "unrelated beta", vec![1], vec![0.0, 1.0]),
+        ];
+        store.store_chunks(table, &batch).await.unwrap();
+
+        // Dedup status checks
+        assert_eq!(store.check_file_status(table, "doc://o'brien", "h1").await.unwrap(), FileStatus::Unchanged);
+        assert_eq!(store.check_file_status(table, "doc://o'brien", "h9").await.unwrap(), FileStatus::Modified);
+        assert_eq!(store.check_file_status(table, "doc://missing", "h1").await.unwrap(), FileStatus::New);
+
+        // Vector search with filter
+        let meta = Arc::new(QueryMetadata {
+            query_id: "q1".into(),
+            filter: Some(MetadataFilter::Contains("metadata".into(), "alice".into())),
+            ..Default::default()
+        });
+        let hits = store.search(table, &[1.0, 0.0], 2, meta.clone()).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].document_uri, "doc://o'brien");
+        assert_eq!(hits[0].metadata.author.as_deref(), Some("alice"));
+
+        // Context expansion around chunk_index 1 with window 1 on a clean URI
+        store.store_chunks(
+            table,
+            &[
+                make_chunk("doc://clean", "hc", 0, "before chunk", vec![1], vec![0.5, 0.5]),
+                make_chunk("doc://clean", "hc", 1, "center chunk", vec![2], vec![0.6, 0.4]),
+                make_chunk("doc://clean", "hc", 2, "after chunk", vec![3], vec![0.4, 0.6]),
+            ],
+        ).await.unwrap();
+
+        let center = SearchResult {
+            id: "tmp".into(),
+            document_uri: "doc://clean".into(),
+            document_hash: "hc".into(),
+            chunk_index: 1,
+            token_count: 2,
+            text: "center chunk".into(),
+            pages: vec![2],
+            entities: vec![],
+            triplets: vec![],
+            chunk_attributes: std::collections::HashMap::new(),
+            metadata: DocumentMetadata::default(),
+            score: 0.9,
+            query_metadata: meta.clone(),
+        };
+        let expanded = store.expand_context(table, &[center], 1, meta.clone()).await.unwrap();
+        assert_eq!(expanded.len(), 3);
+        assert!(store.expand_context(table, &[], 1, meta.clone()).await.unwrap().is_empty());
+
+        // Indexes + FTS + Hybrid search
+        store.ensure_indexes(table).await.unwrap();
+        let fts_hits = store.full_text_search(table, "rust", 2, meta.clone()).await.unwrap();
+        assert_eq!(fts_hits.len(), 1);
+        assert!(fts_hits[0].text.contains("rust"));
+
+        let hybrid = store.hybrid_search(table, "rust", &[0.9, 0.1], 2, meta, 60.0).await.unwrap();
+        assert!(!hybrid.is_empty());
+
+        // Delete by URI (escaped single quote)
+        store.delete_by_uri(table, "doc://o'brien").await.unwrap();
+        assert_eq!(store.check_file_status(table, "doc://o'brien", "h1").await.unwrap(), FileStatus::New);
+        assert_eq!(store.check_file_status(table, "doc://other", "h2").await.unwrap(), FileStatus::Unchanged);
+
+        // Drop table
+        store.drop_table(table).await.unwrap();
+        assert_eq!(store.check_file_status(table, "doc://other", "h2").await.unwrap(), FileStatus::New);
+
+        let _ = std::fs::remove_dir_all(&path);
     }
 }

@@ -10,7 +10,7 @@ use ferro_rag::search::vector::VectorSearchNode;
 use ferro_rag::search::print::PrintResultsNode;
 use std::time::Duration;
 
-use local::telemetry::init_telemetry;
+use evals::telemetry::init_telemetry;
 use std::sync::Arc;
 
 // ========================================================================
@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     
     if args.is_empty() {
-        eprintln!("Usage: cargo run -p local --bin search [--mode vector|fulltext|hybrid] \"<your search query>\"");
+        eprintln!("Usage: cargo run -p evals --bin search [--mode vector|fulltext|hybrid] \"<your search query>\"");
         std::process::exit(1);
     }
 

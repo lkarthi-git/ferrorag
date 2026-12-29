@@ -1,3 +1,9 @@
+//! ONNX Runtime (ORT) embedding backend.
+//!
+//! Loads an ONNX transformer export and Hugging Face tokenizer, optionally
+//! registering CUDA or CoreML execution providers based on active Cargo features,
+//! and implements both standard batched embedding and late-chunking token outputs.
+
 use crate::embedding::token::TokenEmbeddings;
 use crate::embedding_backend::AdvancedEmbeddingBackend;
 use async_trait::async_trait;
@@ -8,8 +14,10 @@ use ort::value::Tensor;
 use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 
+/// Thread-safe boxed error type returned by [`OrtEmbedder`].
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Embedding model executed via ONNX Runtime.
 #[derive(Clone)]
 pub struct OrtEmbedder {
     session: Arc<Mutex<Session>>,
@@ -23,6 +31,8 @@ pub struct OrtEmbedder {
 }
 
 impl OrtEmbedder {
+    /// Downloads the ONNX model and `tokenizer.json` from Hugging Face and builds
+    /// an optimized Level-3 ONNX Runtime session.
     pub fn new(
         repo_id: &str,
         revision: &str,
@@ -81,6 +91,7 @@ impl OrtEmbedder {
         })
     }
 
+    /// Convenience constructor for `jinaai/jina-embeddings-v2-base-en` (768-dim).
     pub fn jina_v2_base_en() -> Result<Self, BoxError> {
         Self::new(
             "jinaai/jina-embeddings-v2-base-en",
@@ -307,5 +318,26 @@ impl AdvancedEmbeddingBackend for OrtEmbedder {
 
     fn max_batch_size(&self) -> usize {
         self.max_batch_size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies that `OrtEmbedder` can be cloned and satisfies the async trait bounds.
+    #[test]
+    fn test_ort_embedder_trait_bounds() {
+        fn assert_send_sync<T: Send + Sync + Clone + AdvancedEmbeddingBackend>() {}
+        assert_send_sync::<OrtEmbedder>();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access or pre-cached Hugging Face ONNX weights"]
+    async fn test_ort_embedder_jina_v2_smoke() {
+        let embedder = OrtEmbedder::jina_v2_base_en().expect("failed to load model");
+        assert_eq!(embedder.vector_dimension(), 768);
+        let vec = embedder.embed_query("hello world").await.unwrap();
+        assert_eq!(vec.len(), 768);
     }
 }

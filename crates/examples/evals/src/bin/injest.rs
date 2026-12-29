@@ -10,7 +10,7 @@ use ferro_rag::embedding_backend::AdvancedEmbeddingBackend;
 use ferro_rag::chunk::structural::StructuralChunkerStrategy;
 use ferro_core::pipeline::Pipeline;
 use ferro_core::node::ChunkNode;
-use local::telemetry::init_telemetry;
+use evals::telemetry::init_telemetry;
 use ferro_rag::store::dedup::DeduplicatorNode;
 use std::sync::{Arc};
 
@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() < 2 {
         eprintln!("Please provide a file");
-        eprintln!("Usage: cargo run -p local --bin injest \"<your file/directory path>\"");
+        eprintln!("Usage: cargo run -p evals --bin injest \"<your file/directory path>\"");
         std::process::exit(1);
     }
     let file_path: String = args[1].clone();

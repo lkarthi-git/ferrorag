@@ -1,3 +1,9 @@
+//! Late chunking embedding node.
+//!
+//! Runs a single long-context forward pass over each parent chunk to obtain
+//! contextualized token embeddings, then mean-pools overlapping sub-chunk spans
+//! so every child chunk retains cross-chunk semantic context.
+
 use ferro_core::node::Node;
 use std::future::Future;
 use std::sync::Arc;
@@ -7,8 +13,13 @@ use tokenizers::Tokenizer;
 use crate::chunk::{Chunk, EmbeddedChunk};
 use crate::embedding_backend::AdvancedEmbeddingBackend;
 
+/// Thread-safe boxed error type used by [`LateChunkingNode`].
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Pipeline [`Node`] that implements late chunking over a batch of parent [`Chunk`]s.
+///
+/// Child chunk indices are derived deterministically as
+/// `(parent.chunk_index * 10_000) + sub_chunk_index`.
 pub struct LateChunkingNode {
     backend: Arc<dyn AdvancedEmbeddingBackend>,
     tokenizer: Arc<Tokenizer>,
@@ -17,6 +28,10 @@ pub struct LateChunkingNode {
 }
 
 impl LateChunkingNode {
+    /// Creates a new `LateChunkingNode` using the tokenizer associated with `hf_model_name`.
+    ///
+    /// # Panics
+    /// Panics if the pretrained tokenizer cannot be loaded.
     pub fn new(
         backend: Arc<dyn AdvancedEmbeddingBackend>,
         hf_model_name: &str,
@@ -168,5 +183,155 @@ impl Node for LateChunkingNode {
 
             Ok(all_embedded_chunks)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::token::TokenEmbeddings;
+    use async_trait::async_trait;
+    use tokenizers::decoders::wordpiece::WordPiece;
+    use tokenizers::models::wordlevel::WordLevel;
+    use tokenizers::pre_tokenizers::whitespace::Whitespace;
+    use tokenizers::processors::template::TemplateProcessing;
+
+    struct MockLateEmbedder {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl AdvancedEmbeddingBackend for MockLateEmbedder {
+        async fn embed_query(&self, _text: &str) -> Result<Vec<f32>, BoxError> {
+            Ok(vec![1.0, 0.0])
+        }
+
+        async fn embed_documents(&self, _texts: Vec<String>) -> Result<Vec<Vec<f32>>, BoxError> {
+            Ok(vec![])
+        }
+
+        async fn embed_document_tokens(
+            &self,
+            documents: Vec<String>,
+        ) -> Result<Vec<TokenEmbeddings>, BoxError> {
+            if self.fail {
+                return Err("gpu oom".into());
+            }
+            // Return distinct deterministic vectors per token position
+            Ok(documents
+                .iter()
+                .map(|_| TokenEmbeddings {
+                    seq_len: 16,
+                    hidden_dim: 2,
+                    data: (0..16).flat_map(|i| [i as f32 + 1.0, 1.0]).collect(),
+                })
+                .collect())
+        }
+
+        fn vector_dimension(&self) -> usize {
+            2
+        }
+
+        fn max_batch_size(&self) -> usize {
+            8
+        }
+    }
+
+    fn test_tokenizer() -> Arc<Tokenizer> {
+        let vocab = [
+            ("[UNK]", 0),
+            ("[CLS]", 1),
+            ("[SEP]", 2),
+            ("t1", 3),
+            ("t2", 4),
+            ("t3", 5),
+            ("t4", 6),
+            ("t5", 7),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let model = WordLevel::builder()
+            .vocab(vocab)
+            .unk_token("[UNK]".to_string())
+            .build()
+            .unwrap();
+        let mut tokenizer = Tokenizer::new(model);
+        tokenizer.with_pre_tokenizer(Some(Whitespace {}));
+        tokenizer.with_decoder(Some(WordPiece::default()));
+        tokenizer.with_post_processor(Some(
+            TemplateProcessing::builder()
+                .try_single("[CLS] $A [SEP]")
+                .unwrap()
+                .special_tokens(vec![("[CLS]", 1), ("[SEP]", 2)])
+                .build()
+                .unwrap(),
+        ));
+        Arc::new(tokenizer)
+    }
+
+    fn make_node(target_chunk_size: usize, overlap_tokens: usize, fail: bool) -> LateChunkingNode {
+        LateChunkingNode {
+            backend: Arc::new(MockLateEmbedder { fail }),
+            tokenizer: test_tokenizer(),
+            target_chunk_size,
+            overlap_tokens,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_splits_into_overlapping_subchunks_with_derived_indices() {
+        let node = make_node(3, 1, false);
+        let parent = Chunk {
+            document_uri: Arc::from("file:///doc.md"),
+            document_hash: Arc::from("hash-1"),
+            chunk_index: 2,
+            text: Arc::from("t1 t2 t3 t4 t5"),
+            pages: vec![4],
+            ..Default::default()
+        };
+
+        let result = node.execute(&vec![parent]).await.unwrap();
+        // 5 tokens with size=3, overlap=1 => spans [0..3], [2..5]
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].chunk.chunk_index, 20_000);
+        assert_eq!(result[0].chunk.token_count, 3);
+        assert_eq!(result[0].chunk.pages, vec![4]);
+        assert_eq!(&*result[0].chunk.document_uri, "file:///doc.md");
+
+        assert_eq!(result[1].chunk.chunk_index, 20_001);
+        assert_eq!(result[1].chunk.token_count, 3);
+        assert_eq!(result[1].vector.len(), 2);
+        assert!(result[1].vector.iter().all(|v| v.is_finite()));
+    }
+
+    #[tokio::test]
+    async fn test_skips_empty_parent_chunks() {
+        let node = make_node(3, 1, false);
+        let empty = Chunk {
+            text: Arc::from(""),
+            ..Default::default()
+        };
+        let non_empty = Chunk {
+            chunk_index: 0,
+            text: Arc::from("t1 t2"),
+            ..Default::default()
+        };
+
+        let result = node.execute(&vec![empty, non_empty]).await.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].chunk.chunk_index, 0);
+        assert_eq!(result[0].chunk.token_count, 2);
+    }
+
+    #[tokio::test]
+    async fn test_propagates_backend_error() {
+        let node = make_node(3, 1, true);
+        let parent = Chunk {
+            text: Arc::from("t1 t2 t3"),
+            ..Default::default()
+        };
+        let err = node.execute(&vec![parent]).await.unwrap_err();
+        assert!(err.to_string().contains("gpu oom"));
     }
 }

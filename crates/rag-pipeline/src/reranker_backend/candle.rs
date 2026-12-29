@@ -1,3 +1,7 @@
+//! Candle-based XLM-RoBERTa cross-encoder reranker backend.
+//!
+//! Uses `BF16` precision on CUDA/Metal and `F32` on CPU, batching `(query, doc)`
+//! pairs into device-appropriate mini-batches.
 
 use std::sync::{Arc, Mutex};
 use crate::reranker_backend::RerankerBackend;
@@ -7,8 +11,11 @@ use candle_transformers::models::xlm_roberta::{Config, XLMRobertaForSequenceClas
 use tokenizers::Tokenizer;
 use crate::util::hf_download;
 
+/// Thread-safe boxed error type returned by [`CandleReranker`].
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Cross-encoder reranker executed via Candle.
+#[derive(Clone)]
 pub struct CandleReranker {
     model: Arc<XLMRobertaForSequenceClassification>,
     tokenizer: Arc<Mutex<Tokenizer>>,
@@ -16,6 +23,8 @@ pub struct CandleReranker {
 }
 
 impl CandleReranker {
+    /// Downloads model configuration, weights, and tokenizer from Hugging Face
+    /// and selects CUDA → Metal → CPU automatically.
     pub fn new(repo_id: &str, revision: &str) -> Result<Self, BoxError> {
         let device = Device::new_cuda(0)
             .or_else(|_| Device::new_metal(0))
@@ -48,6 +57,7 @@ impl CandleReranker {
         })
     }
 
+    /// Synchronously tokenizes and scores `(query, doc)` pairs in mini-batches.
     pub fn predict_scores_sync(&self, query: &str, docs: &[&str]) -> Result<Vec<f32>, BoxError> {
         if docs.is_empty() {
             return Ok(vec![]);
@@ -133,5 +143,25 @@ impl RerankerBackend for CandleReranker {
             reranker.predict_scores_sync(&query, &doc_refs)
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_candle_reranker_trait_bounds() {
+        fn assert_send_sync<T: Send + Sync + Clone + RerankerBackend>() {}
+        assert_send_sync::<CandleReranker>();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access or pre-cached Hugging Face reranker weights"]
+    async fn test_candle_reranker_smoke() {
+        let reranker = CandleReranker::new("BAAI/bge-reranker-base", "main")
+            .expect("failed to load reranker");
+        let empty = reranker.predict_scores("query", vec![]).await.unwrap();
+        assert!(empty.is_empty());
     }
 }

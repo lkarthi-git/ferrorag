@@ -1,11 +1,11 @@
 [package]
-name = "local"
+name = "evals"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-ferro-rag = { path = "../../rag-pipeline", features = ["lance-db","structural-chunker","pdf-inspector","candle","cuda"] }
+ferro-rag = { path = "../../rag-pipeline", features = ["lance-db","structural-chunker","pdf-inspector","ort","metal"] }
 ferro-core = { path = "../../core" }
 tokio = { workspace = true }
 tracing = { workspace = true }
