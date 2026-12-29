@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use futures::StreamExt;
 use super::{BoxError, FileStatus, SearchResult, VectorStore};
-use crate::search::QueryMetadata;
+use crate::search::{QueryMetadata, escape_sql_literal};
 use crate::chunk::EmbeddedChunk;
 use lancedb::{connect, Connection};
 use lancedb::arrow::arrow_array::builder::{FixedSizeListBuilder, PrimitiveBuilder, StringBuilder};
@@ -297,9 +297,10 @@ impl VectorStore for LanceDbStore {
         // Result looks like: "(document_uri = 'A' AND chunk_index >= 1 AND chunk_index <= 3) OR (document_uri = 'B'...)"
         let mut predicates = Vec::with_capacity(doc_bounds.len());
         for (uri, (min_idx, max_idx)) in doc_bounds {
+            let escaped_uri = escape_sql_literal(&uri);
             predicates.push(format!(
                 "(document_uri = '{}' AND chunk_index >= {} AND chunk_index <= {})",
-                uri, min_idx, max_idx
+                escaped_uri, min_idx, max_idx
             ));
         }
         let bounds_sql = predicates.join(" OR ");
@@ -334,7 +335,7 @@ impl VectorStore for LanceDbStore {
         }
 
         let table = self.db.open_table(table_name).execute().await?;
-        let escaped_uri = file_uri.replace('\'', "''"); // Prevent SQL injection on single quotes
+        let escaped_uri = escape_sql_literal(file_uri); // Prevent SQL injection on single quotes
         let filter = format!("document_uri = '{}'", escaped_uri);
 
         let mut stream = table.query().only_if(filter).limit(1).execute().await?;
@@ -359,7 +360,7 @@ impl VectorStore for LanceDbStore {
     async fn delete_by_uri(&self, table_name: &str, file_uri: &str) -> Result<(), BoxError> {
         if self.db.table_names().execute().await?.contains(&table_name.to_string()) {
             let table = self.db.open_table(table_name).execute().await?;
-            let escaped_uri = file_uri.replace('\'', "''");
+            let escaped_uri = escape_sql_literal(file_uri);
             table.delete(&format!("document_uri = '{}'", escaped_uri)).await?;
         }
         Ok(())
@@ -541,9 +542,22 @@ mod tests {
             score: 0.9,
             query_metadata: meta.clone(),
         };
-        let expanded = store.expand_context(table, &[center], 1, meta.clone()).await.unwrap();
+        let expanded = store.expand_context(table, &[center.clone()], 1, meta.clone()).await.unwrap();
         assert_eq!(expanded.len(), 3);
         assert!(store.expand_context(table, &[], 1, meta.clone()).await.unwrap().is_empty());
+
+        // Context expansion with single-quote URI must safely escape SQL
+        let quoted_center = SearchResult {
+            document_uri: "doc://o'brien".into(),
+            document_hash: "h1".into(),
+            chunk_index: 1,
+            ..center
+        };
+        let quoted_expanded = store
+            .expand_context(table, &[quoted_center], 1, meta.clone())
+            .await
+            .unwrap();
+        assert_eq!(quoted_expanded.len(), 3);
 
         // Indexes + FTS + Hybrid search
         store.ensure_indexes(table).await.unwrap();

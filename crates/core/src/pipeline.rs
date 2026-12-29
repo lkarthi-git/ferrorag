@@ -94,7 +94,7 @@ impl<T: Debug + Send + Sync + 'static> Pipeline<T> {
     {
         let (send_raw, recv_raw) = mpsc::channel(buffer_size);
         let (send_error, mut recv_error) = mpsc::channel::<ErrorPayload>(buffer_size);
-        let cancel_token_opt = shutdown_signal.into_token();
+        let (cancel_token_opt, signal_handle_opt) = shutdown_signal.into_parts();
 
         let dlq_handle = tokio::spawn(async move {
             info!("DLQ background task started");
@@ -145,6 +145,10 @@ impl<T: Debug + Send + Sync + 'static> Pipeline<T> {
                     debug!("Exiting source polling loop");
                     break;
                 }
+            }
+
+            if let Some(handle) = signal_handle_opt {
+                handle.abort();
             }
         }.instrument(info_span!("source_polling")));
 

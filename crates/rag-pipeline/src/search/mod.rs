@@ -95,28 +95,56 @@ pub struct EmbeddedQuery {
 
 
 
+/// Escapes a string literal for safe embedding inside single-quoted SQL strings.
+///
+/// Doubles single quotes (`'` → `''`) and strips NUL bytes (`\0`).
+pub fn escape_sql_literal(value: &str) -> String {
+    value.replace('\0', "").replace('\'', "''")
+}
+
+/// Escapes a SQL identifier (column name) by stripping NUL bytes, doubling
+/// embedded double quotes (`"` → `""`), and wrapping the result in double quotes.
+pub fn quote_sql_identifier(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('\0', "").replace('"', "\"\""))
+}
+
+/// Escapes special `LIKE` pattern metacharacters (`\`, `%`, `_`) in addition to
+/// SQL string literal escaping, for use with `ESCAPE '\'`.
+fn escape_sql_like(value: &str) -> String {
+    escape_sql_literal(value)
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 impl MetadataFilter {
-    /// Renders this filter AST into a SQL WHERE clause fragment with single-quote escaping.
+    /// Renders this filter AST into a DataFusion/SQL WHERE clause fragment with
+    /// escaped string literals, `LIKE` wildcards, and quoted identifiers.
     pub fn to_sql(&self) -> String {
         match self {
             MetadataFilter::Eq(col, val) => {
-                let escaped_val = val.replace('\'', "''");
-                format!("{} = '{}'", col, escaped_val)
+                format!("{} = '{}'", quote_sql_identifier(col), escape_sql_literal(val))
             }
             MetadataFilter::GreaterThan(col, val) => {
-                format!("{} > {}", col, val)
+                format!("{} > {}", quote_sql_identifier(col), val)
             }
             MetadataFilter::Contains(col, val) => {
-                // Perfect for searching inside your serialized JSON strings
-                let escaped_val = val.replace('\'', "''");
-                format!("{} LIKE '%{}%'", col, escaped_val)
+                // Safe substring match inside serialized JSON or text columns
+                format!(
+                    "{} LIKE '%{}%' ESCAPE '\\'",
+                    quote_sql_identifier(col),
+                    escape_sql_like(val)
+                )
             }
             MetadataFilter::In(col, vals) => {
+                if vals.is_empty() {
+                    return "1 = 0".to_string();
+                }
                 let formatted_vals: Vec<String> = vals
                     .iter()
-                    .map(|v| format!("'{}'", v.replace('\'', "''")))
+                    .map(|v| format!("'{}'", escape_sql_literal(v)))
                     .collect();
-                format!("{} IN ({})", col, formatted_vals.join(", "))
+                format!("{} IN ({})", quote_sql_identifier(col), formatted_vals.join(", "))
             }
             MetadataFilter::And(left, right) => {
                 format!("({} AND {})", left.to_sql(), right.to_sql())
@@ -134,17 +162,26 @@ mod tests {
 
     #[test]
     fn test_metadata_filter_to_sql_variants_and_escaping() {
-        let eq = MetadataFilter::Eq("tenant".into(), "o'reilly".into());
-        assert_eq!(eq.to_sql(), "tenant = 'o''reilly'");
+        let eq = MetadataFilter::Eq("tenant".into(), "o'reilly\0".into());
+        assert_eq!(eq.to_sql(), "\"tenant\" = 'o''reilly'");
 
         let gt = MetadataFilter::GreaterThan("token_count".into(), 128);
-        assert_eq!(gt.to_sql(), "token_count > 128");
+        assert_eq!(gt.to_sql(), "\"token_count\" > 128");
 
-        let contains = MetadataFilter::Contains("metadata".into(), "eng's team".into());
-        assert_eq!(contains.to_sql(), "metadata LIKE '%eng''s team%'");
+        let contains = MetadataFilter::Contains("metadata".into(), "100%_eng's\\team".into());
+        assert_eq!(
+            contains.to_sql(),
+            "\"metadata\" LIKE '%100\\%\\_eng''s\\\\team%' ESCAPE '\\'"
+        );
 
         let in_filter = MetadataFilter::In("tag".into(), vec!["a".into(), "b'c".into()]);
-        assert_eq!(in_filter.to_sql(), "tag IN ('a', 'b''c')");
+        assert_eq!(in_filter.to_sql(), "\"tag\" IN ('a', 'b''c')");
+
+        let empty_in = MetadataFilter::In("tag".into(), vec![]);
+        assert_eq!(empty_in.to_sql(), "1 = 0");
+
+        let injected_col = MetadataFilter::Eq("a\" OR 1=1--".into(), "x".into());
+        assert_eq!(injected_col.to_sql(), "\"a\"\" OR 1=1--\" = 'x'");
 
         let nested = MetadataFilter::And(
             Box::new(eq),
@@ -152,7 +189,7 @@ mod tests {
         );
         assert_eq!(
             nested.to_sql(),
-            "(tenant = 'o''reilly' AND (token_count > 128 OR tag IN ('a', 'b''c')))"
+            "(\"tenant\" = 'o''reilly' AND (\"token_count\" > 128 OR \"tag\" IN ('a', 'b''c')))"
         );
     }
 
