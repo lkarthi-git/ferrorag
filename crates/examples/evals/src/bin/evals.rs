@@ -16,16 +16,32 @@ use ferro_rag::{
 };
 
 use ferro_core::{dlq::NoOpDLQ, pipeline::Pipeline};
-use local::telemetry::init_telemetry;
+use evals::telemetry::init_telemetry;
 
-use local::rag_evals::{
+use evals::rag_evals::{
     BeirDatasetLoader, CsvReporter, DatasetLoader, Evaluator, ResultReporter,
     StandardDocumentEvaluator,
 };
 
+fn parse_eval_k() -> usize {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--k") {
+        if let Some(val) = args.get(pos + 1) {
+            match val.parse::<usize>() {
+                Ok(k) if k > 0 => return k,
+                _ => {
+                    tracing::warn!("Invalid --k value '{}', defaulting to 10", val);
+                }
+            }
+        }
+    }
+    10
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     init_telemetry();
+    let eval_k = parse_eval_k();
 
     // 1. Load Data via Trait
     tracing::info!("Loading BEIR dataset...");
@@ -45,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // 3. Initialize Evaluator Components
-    let evaluator = StandardDocumentEvaluator::new(10);
+    let evaluator = StandardDocumentEvaluator::new(eval_k);
     let bge_reranker_model = Arc::new(OrtReranker::bge_reranker_v2_m3().unwrap());
 
     let k_values = [10.0, 30.0, 60.0, 100.0, 150.0];
@@ -60,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             search_node,
             bge_reranker_model.clone(),
             arc_query_text_map.clone(),
-            10,
+            eval_k,
         )?;
 
         // let parent_search_node = VectorAndParentSearchNode::new(
@@ -122,17 +138,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         reporter.flush()?;
 
-        let hit_rate = (hits_at_k as f64 / total_evaluated as f64) * 100.0;
-        let mrr = mrr_sum / total_evaluated as f64;
-        let ndcg = if total_evaluated > 0 {
-            ndcg_sum / total_evaluated as f64
+        let (hit_rate, mrr, ndcg) = if total_evaluated > 0 {
+            (
+                (hits_at_k as f64 / total_evaluated as f64) * 100.0,
+                mrr_sum / total_evaluated as f64,
+                ndcg_sum / total_evaluated as f64,
+            )
         } else {
-            0.0
+            (0.0, 0.0, 0.0)
         };
 
         println!(
-            "RRF k={:<5} | Hit Rate @ 5: {:.2}% | MRR: {:.4} | NDCG: {:.4}",
-            rrf_k, hit_rate, mrr, ndcg
+            "RRF k={:<5} | Hit Rate @ {}: {:.2}% | MRR: {:.4} | NDCG @ {}: {:.4}",
+            rrf_k, evaluator.k, hit_rate, mrr, evaluator.k, ndcg
         );
     }
 
