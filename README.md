@@ -1,8 +1,6 @@
 # FerroRAG
 
 [![CI](https://github.com/lkarthi-git/ferrorag/actions/workflows/ci.yml/badge.svg)](https://github.com/lkarthi-git/ferrorag/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/ferro-rag.svg)](https://crates.io/crates/ferro-rag)
-[![docs.rs](https://docs.rs/ferro-rag/badge.svg)](https://docs.rs/ferro-rag)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A concurrent, observable Retrieval-Augmented Generation (RAG) framework in Rust built on Tokio `mpsc` pipelines.
